@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from monospace.core import sync as syncmod
+from monospace.core import gmail_mcp_ops, sync as syncmod
 
 ROLES = ("drafts", "sent", "trash", "archive", "junk")
 
@@ -17,6 +17,8 @@ class FoldersMixin:
         acct = self.account(account)  # type: ignore[attr-defined]
         if not name.strip():
             raise ServiceError("folder name is empty")
+        if acct.transport == "gmail_mcp":
+            return gmail_mcp_ops.create_folder(self, acct, name)  # type: ignore[arg-type]
         with self.session(acct) as sess:  # type: ignore[attr-defined]
             if name in [f.name for f in sess.folders()]:
                 raise ServiceError(f"folder {name!r} already exists")
@@ -36,6 +38,8 @@ class FoldersMixin:
 
         acct = self.account(account)  # type: ignore[attr-defined]
         self._guard_user_folder(acct, old)
+        if acct.transport == "gmail_mcp":
+            raise ServiceError("Gmail MCP does not support renaming labels yet — rename it in Gmail web.")
         with self.session(acct) as sess:  # type: ignore[attr-defined]
             names = [f.name for f in sess.folders()]
             if old not in names:
@@ -52,6 +56,8 @@ class FoldersMixin:
 
         acct = self.account(account)  # type: ignore[attr-defined]
         self._guard_user_folder(acct, name)
+        if acct.transport == "gmail_mcp":
+            raise ServiceError("Gmail MCP does not support deleting labels yet — delete it in Gmail web.")
         with self.session(acct) as sess:  # type: ignore[attr-defined]
             if name not in [f.name for f in sess.folders()]:
                 raise ServiceError(f"no folder {name!r}")

@@ -287,22 +287,28 @@ monospace outbox list            # then: monospace outbox approve 7   (humans on
 
 | Provider | Out of the box | With your own OAuth app |
 |---|---|---|
-| **Gmail** | app password (needs 2-Step Verification) | Sign in with Google: browser, or paste-URL when headless |
+| **Gmail** | app password (legacy IMAP/SMTP) | Google Gmail MCP (`gmailmcp.googleapis.com`, least-privilege OAuth; `--transport imap` for legacy) |
 | **Outlook / M365** | app password, where your tenant allows it | Microsoft device code: works anywhere |
 | **Anything else** | IMAP + SMTP host, SSL / STARTTLS | — |
 
 ```sh
 monospace account add                                   # interactive (or press A in the app)
-monospace account add --provider gmail --no-browser     # on a server
+monospace account add --provider gmail --no-browser     # on a server (uses Gmail MCP by default)
+monospace account migrate work                          # move a legacy Gmail IMAP account to Gmail MCP
 monospace account set work ai_send=confirm
 ```
 
 <details>
-<summary><b>Set up Gmail OAuth (about 5 minutes)</b></summary>
+<summary><b>Set up Gmail OAuth & Google Gmail MCP (about 5 minutes)</b></summary>
 
-1. In [Google Cloud Console](https://console.cloud.google.com/) create a project. Configure the **OAuth consent screen** (External), and add yourself as a test user.
-2. Go to **Credentials → Create credentials → OAuth client ID → Desktop app**.
-3. Run `monospace oauth --google-client-id <id> --google-client-secret <secret>`. A Desktop-app secret isn't confidential.
+1. In [Google Cloud Console](https://console.cloud.google.com/) create a project and enable **Gmail API** (`gmail.googleapis.com`) and **Gmail MCP API** (`gmailmcp.googleapis.com`).
+2. Configure the **OAuth consent screen** (External), and add yourself as a test user.
+3. Go to **Credentials → Create credentials → OAuth client ID → Desktop app**.
+4. Run `monospace oauth --google-client-id <id> --google-client-secret <secret>`. A Desktop-app secret isn't confidential.
+
+New Gmail OAuth accounts default to **Google Gmail MCP** (`transport = "gmail_mcp"`) with least-privilege scopes (`gmail.modify`, `gmail.send`, `gmail.compose`) and automatic 30-day cache retention (`cache_retention_days = 30`). Endpoint selection follows your `ai_send` policy (`mcp_endpoint = "auto"`): human actions and `ai_send=allow` use `/mcp/v1` (full toolset), while AI actions under `ai_send=draft|confirm` use `/mcp/v1self`. Existing Gmail IMAP accounts stay on legacy `imap` until you run `monospace account migrate <name>` (or pass `--transport imap` on `account add`).
+
+*Current Google Gmail MCP v1 limits:* polling sync (no IMAP IDLE), no inline `cid:` images on send, no label rename/delete, and attachment payloads depend on what Gmail MCP returns inline.
 
 **Headless:** `monospace account add --no-browser` prints a link. Approve access on your phone or laptop, then paste back
 the `http://localhost…` address the browser lands on. The page fails to load, and that's expected. Alternatively,

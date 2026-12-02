@@ -13,8 +13,11 @@ def test_config_roundtrip(tmp_path):
     back = config.load(tmp_path / "c.toml")
     assert back.accounts[0] == acct
     assert back.accounts[0].auth == "gmail_oauth"
-    assert back.accounts[0].folder("drafts") == "[Gmail]/Drafts"
+    assert back.accounts[0].transport == "gmail_mcp"
+    assert back.accounts[0].folder("drafts") == "DRAFT"
     assert back.oauth.google_client_id == "abc.apps.googleusercontent.com"
+    legacy = config.account_from_preset("g2", "me@gmail.com", "gmail", use_oauth=True, transport="imap")
+    assert legacy.transport == "imap" and legacy.folder("drafts") == "[Gmail]/Drafts"
 
 
 def test_preset_without_oauth_uses_password():

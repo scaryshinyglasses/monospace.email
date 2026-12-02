@@ -6,6 +6,7 @@ Message ``id`` (rowid) is the stable handle exposed to the CLI/MCP.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -51,6 +52,9 @@ class Envelope:
     uidvalidity: int = 0
     id: int = 0
     tags: list[str] = field(default_factory=list)
+    remote_id: str = ""
+    thread_id: str = ""
+    draft_id: str = ""
 
     @property
     def unread(self) -> bool:
@@ -82,7 +86,20 @@ class Folder:
 
 
 _ENV_COLS = ("id, account, folder, uid, uidvalidity, message_id, subject, sender, recipients, date, "
-             "flags, size, has_attachments, snippet")
+             "flags, size, has_attachments, snippet, remote_id, thread_id, draft_id")
+
+
+def remote_uid(remote_id: str) -> int:
+    """Deterministic positive 63-bit integer UID derived from an opaque remote message ID."""
+    return int.from_bytes(hashlib.blake2b(remote_id.encode(), digest_size=8).digest(), "big") & ((1 << 63) - 1)
+
+
+def _migrate_remote(db: sqlite3.Connection) -> None:
+    cols = {r[1] for r in db.execute("PRAGMA table_info(messages)").fetchall()}
+    for name in ("remote_id", "thread_id", "draft_id"):
+        if name not in cols:
+            db.execute(f"ALTER TABLE messages ADD COLUMN {name} TEXT DEFAULT ''")
+    db.execute("CREATE INDEX IF NOT EXISTS messages_remote ON messages(account, folder, remote_id)")
 
 
 _TAG_FILTER = f" AND {KEY_SQL} IN (SELECT msg_key FROM tags WHERE account=? AND tag=?)"
@@ -107,6 +124,7 @@ class Store(TagStoreMixin, OutboxStoreMixin):
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.executescript(SCHEMA + OUTBOX_SCHEMA)
+            _migrate_remote(self.db)
             migrate_outbox(self.db)
             migrate_tags(self.db)
             self.db.executescript(TAG_SCHEMA)
@@ -155,12 +173,17 @@ class Store(TagStoreMixin, OutboxStoreMixin):
         with self.lock:
             cur = self.db.execute(
                 "INSERT INTO messages(account,folder,uid,uidvalidity,message_id,subject,sender,recipients,date,"
-                "flags,size,has_attachments,snippet) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                "flags,size,has_attachments,snippet,remote_id,thread_id,draft_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(account,folder,uid) DO UPDATE SET flags=excluded.flags,"
-                " snippet=CASE WHEN excluded.snippet!='' THEN excluded.snippet ELSE messages.snippet END"
+                " snippet=CASE WHEN excluded.snippet!='' THEN excluded.snippet ELSE messages.snippet END,"
+                " remote_id=CASE WHEN excluded.remote_id!='' THEN excluded.remote_id ELSE messages.remote_id END,"
+                " thread_id=CASE WHEN excluded.thread_id!='' THEN excluded.thread_id ELSE messages.thread_id END,"
+                " draft_id=CASE WHEN excluded.draft_id!='' THEN excluded.draft_id ELSE messages.draft_id END"
                 " RETURNING id",
                 (e.account, e.folder, e.uid, e.uidvalidity, e.message_id, e.subject, e.sender, e.recipients,
-                 e.date, json.dumps(e.flags), e.size, int(e.has_attachments), e.snippet))
+                 e.date, json.dumps(e.flags), e.size, int(e.has_attachments), e.snippet,
+                 e.remote_id, e.thread_id, e.draft_id))
             msg_id = cur.fetchone()[0]
             if not self.db.execute("SELECT 1 FROM search WHERE rowid=?", (msg_id,)).fetchone():
                 self.db.execute("INSERT INTO search(rowid,subject,sender,recipients,body) VALUES(?,?,?,?,?)",
@@ -193,6 +216,40 @@ class Store(TagStoreMixin, OutboxStoreMixin):
         with self.lock:
             rows = self.db.execute("SELECT uid, id FROM messages WHERE account=? AND folder=?", (account, folder))
             return {r[0]: r[1] for r in rows}
+
+    def remote_ids(self, account: str, folder: str) -> dict[str, int]:
+        """remote_id -> id for a folder."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT remote_id, id FROM messages WHERE account=? AND folder=? AND remote_id!=''",
+                (account, folder),
+            )
+            return {r[0]: r[1] for r in rows}
+
+    def by_remote_id(self, account: str, folder: str, remote_id: str) -> Envelope | None:
+        with self.lock:
+            row = self.db.execute(
+                f"SELECT {_ENV_COLS} FROM messages WHERE account=? AND folder=? AND remote_id=?",
+                (account, folder, remote_id),
+            ).fetchone()
+        return self.attach_tags([_env(row)])[0] if row else None
+
+    def prune_older_than(self, account: str, days: int) -> int:
+        """Delete cached messages (and bodies/FTS) older than ``days`` days; keeps outbox & tags."""
+        if days <= 0:
+            return 0
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT id, folder FROM messages WHERE account=? AND date!=''"
+                " AND julianday(date) < julianday('now') - ?",
+                (account, days),
+            ).fetchall()
+            if not rows:
+                return 0
+            self._delete_ids([r[0] for r in rows])
+            for folder in {r[1] for r in rows}:
+                self.recount(account, folder)
+            return len(rows)
 
     def list(self, account: str, folder: str | None, *, limit: int = 200, offset: int = 0,
              unread_only: bool = False, tag: str | None = None) -> list[Envelope]:

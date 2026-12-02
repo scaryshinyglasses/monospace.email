@@ -51,7 +51,8 @@ def resolve(acct: Account, oauth: OAuthClients) -> Credential:
                 refresh = store.get(secrets.key(acct.name, "gmail_refresh"))
                 if not refresh:
                     raise AuthError(f"{acct.name}: not signed in; run `monospace account login {acct.name}`")
-                ts = gmail.refresh(oauth.google_client_id, oauth.google_client_secret, refresh)
+                ts = gmail.refresh(oauth.google_client_id, oauth.google_client_secret, refresh,
+                                   scopes=gmail.scopes_for(acct.transport))
                 _cache[acct.name] = (ts.access_token, ts.expires_at)
                 return Credential("xoauth2", acct.login, ts.access_token)
             if acct.auth == "outlook_oauth":

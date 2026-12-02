@@ -30,7 +30,7 @@ Textual SVG screenshots of a FakeServer demo mailbox.
 ```
 src/monospace/
   cli/          main.py (argparse dispatch, TUI default) · mail.py (send/draft/reply: --attach ≠ --inline, --html, --at)
-                manage.py (forward · drafts ls|show|edit|send|schedule|unschedule|rm · folders create|rename|rm) · accounts.py (+ `oauth`)
+                manage.py (forward · drafts ls|show|edit|send|schedule|unschedule|rm · folders create|rename|rm) · accounts.py (+ `oauth`, `migrate`)
                 tags.py (`tag add|rm|set|ls|show`; `ls --tag`)
                 outbox.py (`outbox` + `schedule`) · agent_dirs.py (interactive-only) · doctor.py · update.py · mcp_setup.py (`mcp install claude|codex|agy`) · daemon.py (systemd/launchd) · output.py (json, interactive())
   mcp_server.py MCPServer (mcp 2.x — FastMCP was renamed) tools wrapping core.service (+ `send_at`, `schedule_list`)
@@ -49,8 +49,9 @@ src/monospace/
     auth/           xoauth2 · gmail (loopback + headless paste flow) · outlook (MSAL device code) · tokens (resolve())
     accounts.py     sign-in + IMAP verify shared by CLI and TUI wizards
     imap.py         ImapSession over imapclient (sync; run in threads), UID-based
+    gmail_mcp*.py   Google Gmail MCP Streamable HTTP client (`gmailmcp.googleapis.com/mcp/v1|v1self`), MIME bridge & Service ops
     smtp.py         aiosmtplib send (password / XOAUTH2)
-    store.py        SQLite: folders, messages, bodies, FTS5 `search`, outbox; Envelope.tags filled on every read
+    store.py        SQLite: folders, messages (+ remote_id/thread_id/draft_id, 30d prune), bodies, FTS5 `search`, outbox; Envelope.tags filled on every read
     tag_store.py    TagStoreMixin: `tags(account, msg_key, tag, source)`, msg_key = Message-ID + sender (survives
                     moves/draft edits; sender stops a reused Message-ID inheriting tags) + `meta` (tag backend cache)
     query.py        MessageFilter → SQL (sender/recipient/subject LIKE, julianday dates, flags, tags, folder="all")

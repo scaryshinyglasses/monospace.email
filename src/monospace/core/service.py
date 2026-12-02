@@ -8,13 +8,15 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Callable
 
-from monospace.core import compose, config, mime, paths, platform, policy, smtp
+from monospace.core import compose, config, gmail_mcp_ops, mime, paths, platform, policy, smtp
 from monospace.core import sync as syncmod
 from monospace.core.auth import tokens
 from monospace.core.compose import Draft
 from monospace.core.config import Account, Config
 from monospace.core.drafts import DraftsMixin
 from monospace.core.folders import FoldersMixin
+from monospace.core.gmail_mcp import GmailMcpSession
+from monospace.core.gmail_mcp_mime import resolve_endpoint
 from monospace.core.imap import ImapSession
 from monospace.core.query import QueryMixin
 from monospace.core.schedule import ScheduleMixin, parse_send_at
@@ -22,6 +24,7 @@ from monospace.core.store import Envelope, Store
 from monospace.core.tags import TagsMixin, split_tag_query
 
 SessionFactory = Callable[[Account, tokens.Credential], ImapSession]
+GmailMcpFactory = Callable[[Account, tokens.Credential, str], GmailMcpSession]
 Sender = Callable[[Account, "tokens.Credential | None", EmailMessage, list[str]], None]
 
 
@@ -50,13 +53,19 @@ def _default_sender(acct: Account, cred: tokens.Credential | None, msg: EmailMes
     asyncio.run(smtp.send(acct, cred, msg, rcpts))
 
 
+def _default_gmail_mcp(acct: Account, cred: tokens.Credential, endpoint: str) -> GmailMcpSession:
+    return GmailMcpSession(acct, cred, endpoint=endpoint)
+
+
 class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
     def __init__(self, cfg: Config | None = None, store: Store | None = None, *,
                  session_factory: SessionFactory = ImapSession, sender: Sender = _default_sender,
-                 credentials: Callable[[Account], tokens.Credential] | None = None) -> None:
+                 credentials: Callable[[Account], tokens.Credential] | None = None,
+                 gmail_mcp_factory: GmailMcpFactory = _default_gmail_mcp) -> None:
         self.cfg = cfg or config.load()
         self.store = store or Store(paths.cache_db())
         self._session_factory = session_factory
+        self._gmail_mcp_factory = gmail_mcp_factory
         self._sender = sender
         self._credentials = credentials or (lambda a: tokens.resolve(a, self.cfg.oauth))
 
@@ -72,6 +81,9 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
         if timeout is not None:
             sess.timeout = timeout
         return sess
+
+    def gmail_mcp_session(self, acct: Account, *, source: policy.Source = "human") -> GmailMcpSession:
+        return self._gmail_mcp_factory(acct, self._credentials(acct), resolve_endpoint(acct, source))
 
     def envelope(self, msg_id: int) -> Envelope:
         env = self.store.get(msg_id)
@@ -89,29 +101,19 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
     # ---- reading -------------------------------------------------------
     def accounts(self) -> list[dict]:
         return [{"name": a.name, "email": a.email, "provider": a.provider, "auth": a.auth,
-                 "ai_send": a.ai_send} for a in self.cfg.accounts]
+                 "transport": a.transport, "ai_send": a.ai_send} for a in self.cfg.accounts]
 
     def sync(self, account: str | None = None, folders: list[str] | None = None,
-             all_folders: bool = False, *, flush: bool = True) -> syncmod.SyncStats:
+             all_folders: bool = False, *, flush: bool = True, source: policy.Source = "human") -> syncmod.SyncStats:
         if flush:
             self.flush_scheduled()
         stats = syncmod.SyncStats()
         targets = [self.account(account)] if account else list(self.cfg.accounts)
         for acct in targets:
-            try:
-                with self.session(acct) as sess:
-                    names = syncmod.sync_folder_list(sess, self.store, acct.name)
-                    wanted = names if all_folders else [self.resolve_folder(acct, f) for f in (folders or ["INBOX"])]
-                    for name in wanted:
-                        if name not in names:
-                            stats.errors.append(f"{acct.name}: no folder {name!r}")
-                            continue
-                        new, removed = syncmod.sync_folder(sess, self.store, acct.name, name, tag_mode=acct.tags)
-                        stats.folders += 1
-                        stats.new += new
-                        stats.removed += removed
-            except Exception as exc:  # report per account, keep going
-                stats.errors.append(f"{acct.name}: {exc}")
+            if acct.transport == "gmail_mcp":
+                gmail_mcp_ops.sync_account(self, acct, folders, all_folders, stats, source=source)
+            else:
+                syncmod.sync_imap_account(self, acct, folders, all_folders, stats)
         return stats
 
     def folders(self, account: str | None = None) -> list[dict]:
@@ -143,9 +145,13 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
         if cached is not None:
             return cached
         env = self.envelope(msg_id)
-        with self.session(self.account(env.account)) as sess:
-            sess.select(env.folder, readonly=True)
-            raw = sess.body(env.uid)
+        acct = self.account(env.account)
+        if acct.transport == "gmail_mcp":
+            raw = gmail_mcp_ops.fetch_raw(self, acct, env)
+        else:
+            with self.session(acct) as sess:
+                sess.select(env.folder, readonly=True)
+                raw = sess.body(env.uid)
         syncmod.cache_body(self.store, msg_id, raw)
         return raw
 
@@ -173,13 +179,16 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
     # ---- mutations -----------------------------------------------------
     def mark(self, msg_id: int, *, read: bool | None = None, flagged: bool | None = None) -> Envelope:
         env = self.envelope(msg_id)
+        acct = self.account(env.account)
+        if acct.transport == "gmail_mcp":
+            return gmail_mcp_ops.mark(self, acct, env, read=read, flagged=flagged)
         add, remove = [], []
         for flag, want in (("\\Seen", read), ("\\Flagged", flagged)):
             if want is True:
                 add.append(flag)
             elif want is False:
                 remove.append(flag)
-        with self.session(self.account(env.account)) as sess:
+        with self.session(acct) as sess:
             sess.select(env.folder)
             if add:
                 sess.add_flags([env.uid], add)
@@ -194,6 +203,8 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
         env = self.envelope(msg_id)
         acct = self.account(env.account)
         target = self.resolve_folder(acct, dest)
+        if acct.transport == "gmail_mcp":
+            return gmail_mcp_ops.move(self, acct, env, target)
         with self.session(acct) as sess:
             sess.select(env.folder)
             sess.move([env.uid], target)
@@ -228,20 +239,7 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
                 list(draft.inline_images.values()), allowed)))
 
     def _snapshot(self, draft: Draft) -> None:
-        """Copy queued attachments so the approved message is exactly what was reviewed."""
-        if not draft.attachments and not draft.inline_images:
-            return
-        import shutil
-        import uuid
-
-        target = paths.data_dir() / "outbox-files" / uuid.uuid4().hex
-        target.mkdir(parents=True)
-
-        def copy(src: str) -> str:
-            return str(shutil.copy2(src, platform.unique_path(target, Path(src).name)))
-
-        draft.attachments = [copy(src) for src in draft.attachments]
-        draft.inline_images = {cid: copy(src) for cid, src in draft.inline_images.items()}
+        policy.snapshot_draft(draft)
 
     def save_draft(self, account: str | None, draft: Draft, source: policy.Source = "human", *,
                    trusted: bool = False, send_at: str | None = None) -> SendResult:
@@ -251,6 +249,9 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
         draft.send_at = when
         if source == "ai" and not trusted:
             self._guard_ai(draft)
+        if acct.transport == "gmail_mcp":
+            res, mid = gmail_mcp_ops.save_draft(self, acct, draft, source=source)
+            return self._sync_draft_schedule(acct, mid, draft, source, when, res)
         msg = self._build(acct, draft, for_draft=True, untrusted=source == "ai")
         folder = acct.folder("drafts")
         with self.session(acct) as sess:
@@ -258,7 +259,11 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
         res = self._drafted(acct, msg["Message-ID"], f"saved to {folder}")
         return self._sync_draft_schedule(acct, str(msg["Message-ID"]), draft, source, when, res)
 
-    def _send_smtp(self, acct: Account, draft: Draft, *, untrusted: bool) -> tuple[SendResult, str, bytes | None]:
+    def _send_smtp(self, acct: Account, draft: Draft, *, untrusted: bool,
+                   source: policy.Source = "human") -> tuple[SendResult, str, bytes | None]:
+        if acct.transport == "gmail_mcp":
+            res, mid = gmail_mcp_ops.send_message(self, acct, draft, source=source, untrusted=untrusted)
+            return res, mid, None
         rcpts = draft.recipients()
         if not rcpts:
             raise ServiceError("no recipients")
@@ -267,9 +272,10 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
         self._sender(acct, self._credentials(acct), msg, rcpts)
         return SendResult("sent", acct.name, f"sent to {', '.join(rcpts)}"), str(msg["Message-ID"]), raw
 
-    def send_now(self, account: str | None, draft: Draft, *, untrusted: bool = False) -> SendResult:
+    def send_now(self, account: str | None, draft: Draft, *, untrusted: bool = False,
+                 source: policy.Source = "human") -> SendResult:
         acct = self.account(account)
-        res, _, raw = self._send_smtp(acct, draft, untrusted=untrusted)
+        res, _, raw = self._send_smtp(acct, draft, untrusted=untrusted, source=source)
         if raw is not None:  # Gmail / Microsoft file sent mail themselves
             try:
                 with self.session(acct) as sess:
@@ -296,7 +302,7 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
         action = policy.decide(acct.ai_send, source)
         if action == "send":
             if not when:
-                return self.send_now(acct.name, draft, untrusted=source == "ai")
+                return self.send_now(acct.name, draft, untrusted=source == "ai", source=source)
             self._snapshot(draft)
             item = self.store.outbox_add(acct.name, draft.to_dict(), source, status="scheduled", send_at=when)
             return SendResult("scheduled", acct.name, f"scheduled for {when} (#{item})", outbox_id=item, send_at=when)
@@ -318,6 +324,7 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
         env, pm = self.read(msg_id)
         acct = self.account(env.account)
         draft = compose.reply(pm, body, acct.email, reply_all=reply_all)
+        draft.reply_thread_id, draft.reply_remote_id = env.thread_id, env.remote_id
         if extras:
             draft = extras(draft)
         if send:

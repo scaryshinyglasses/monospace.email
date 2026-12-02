@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from monospace.core import gmail_mcp_ops
 from monospace.core.tag_store import tag_key
 
 if TYPE_CHECKING:
@@ -88,6 +89,8 @@ class TagsMixin:
         acct = self.account(account)  # type: ignore[attr-defined]
         if acct.tags == "local":
             return "local"
+        if acct.transport == "gmail_mcp":
+            return "gmail"
         cached = self.store.get_meta(acct.name, f"tags:{folder}")  # type: ignore[attr-defined]
         if cached:
             return str(cached)
@@ -131,7 +134,10 @@ class TagsMixin:
         acct = self.account(env.account)  # type: ignore[attr-defined]
         cached = "local" if acct.tags == "local" else self.store.get_meta(acct.name, f"tags:{env.folder}")  # type: ignore[attr-defined]
         backend = cached or "local"
-        if cached != "local":
+        if acct.transport == "gmail_mcp" and acct.tags != "local":
+            backend = "gmail"
+            gmail_mcp_ops.change_tags(self, acct, env, tags, add=add)  # type: ignore[arg-type]
+        elif cached != "local":
             with self.session(acct) as sess:  # type: ignore[attr-defined]
                 sess.select(env.folder)
                 backend = self._detect(acct, env.folder, sess)

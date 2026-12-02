@@ -1,4 +1,4 @@
-"""Gmail OAuth (installed-app flow, scope https://mail.google.com/).
+"""Gmail OAuth (installed-app flow: least-privilege MCP scopes, or legacy mail.google.com for IMAP).
 
 Two ways to finish the flow:
 * ``run_browser()``   — loopback server + opens a browser (desktops, or SSH with ``-L``).
@@ -13,10 +13,20 @@ import time
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
-SCOPES = ["https://mail.google.com/"]
+IMAP_SCOPES = ["https://mail.google.com/"]
+MCP_SCOPES = [
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/gmail.compose",
+]
+SCOPES = IMAP_SCOPES
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 AUTH_URI = "https://accounts.google.com/o/oauth2/auth"
 HEADLESS_PORT = 8765
+
+
+def scopes_for(transport: str) -> list[str]:
+    return list(MCP_SCOPES if transport == "gmail_mcp" else IMAP_SCOPES)
 
 
 class OAuthError(Exception):
@@ -56,10 +66,13 @@ class TokenSet:
 
 
 class GmailFlow:
-    def __init__(self, client_id: str, client_secret: str, login_hint: str = "") -> None:
+    def __init__(self, client_id: str, client_secret: str, login_hint: str = "", *,
+                 scopes: list[str] | None = None) -> None:
         from google_auth_oauthlib.flow import InstalledAppFlow
 
-        self._flow = InstalledAppFlow.from_client_config(client_config(client_id, client_secret), SCOPES)
+        self._flow = InstalledAppFlow.from_client_config(
+            client_config(client_id, client_secret), scopes or SCOPES
+        )
         self._hint = login_hint
 
     def _kwargs(self) -> dict:
@@ -90,12 +103,13 @@ class GmailFlow:
         return TokenSet(creds.token, creds.refresh_token, expiry)
 
 
-def refresh(client_id: str, client_secret: str, refresh_token: str) -> TokenSet:
+def refresh(client_id: str, client_secret: str, refresh_token: str, *,
+            scopes: list[str] | None = None) -> TokenSet:
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
 
     creds = Credentials(None, refresh_token=refresh_token, token_uri=TOKEN_URI,
-                        client_id=client_id, client_secret=client_secret, scopes=SCOPES)
+                        client_id=client_id, client_secret=client_secret, scopes=scopes or SCOPES)
     try:
         creds.refresh(Request())
     except Exception as exc:  # google.auth.exceptions.RefreshError and transport errors

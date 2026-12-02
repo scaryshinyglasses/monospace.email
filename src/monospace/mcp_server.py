@@ -92,7 +92,7 @@ def build_server(get_service: Callable[[], Service]) -> MCPServer:
     @server.tool(annotations=WRITE)
     async def sync(account: str | None = None, folder: str = "INBOX") -> dict:
         """Fetch new mail from the server into the local cache. Call before listing if freshness matters."""
-        return await run(lambda s: s.sync(account, [folder]).to_dict())
+        return await run(lambda s: s.sync(account, [folder], source="ai").to_dict())
 
     @server.tool(annotations=READ)
     async def list_folders(account: str | None = None) -> list[dict]:

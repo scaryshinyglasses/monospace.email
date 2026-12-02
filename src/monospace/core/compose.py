@@ -36,6 +36,8 @@ class Draft:
     message_id: str = ""  # reuse (draft edits); empty → a fresh one
     signature: bool = True  # False when body/html_body already contain it (an edited draft)
     send_at: str = ""  # ISO-8601 UTC timestamp when scheduled (persisted on drafts, not sent headers)
+    reply_thread_id: str = ""  # Gmail MCP threadId for replies
+    reply_remote_id: str = ""  # Gmail MCP messageId for replies
 
     def recipients(self) -> list[str]:
         return [addr for _, addr in getaddresses(self.to + self.cc + self.bcc) if addr]

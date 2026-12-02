@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from monospace.core import compose, mime, paths, platform, policy, sanitize
+from monospace.core import compose, gmail_mcp_ops, mime, paths, platform, policy, sanitize
 from monospace.core import sync as syncmod
 from monospace.core.compose import Draft
 from monospace.core.config import Account
@@ -161,6 +161,12 @@ class DraftsMixin:
                 raise ServiceError(f"draft {msg_id}: {exc}; remove it first (remove_inline_images)") from exc
         # removed and not re-added: drop its <img>
         draft.html_body = compose.drop_inline_refs(draft.html_body, set(pm.inline) - set(draft.inline_images))
+        if acct.transport == "gmail_mcp":
+            res, mid = gmail_mcp_ops.update_draft(self, acct, env, draft, source=source)  # type: ignore[arg-type]
+            self.carry_tags(env, res.draft_id)  # type: ignore[attr-defined]
+            return self._sync_draft_schedule(  # type: ignore[attr-defined]
+                acct, mid, draft, source, draft.send_at, res, old_message_id=env.message_id
+            )
         msg = self._build_replacement(acct, draft, source)
         with self.session(acct) as sess:  # type: ignore[attr-defined]
             sess.append(env.folder, msg.as_bytes(), ["\\Draft", "\\Seen"])
@@ -181,6 +187,12 @@ class DraftsMixin:
         draft.send_at = parse_send_at(raw_when) if (raw_when and raw_when.strip()) else ""
         if source == "ai":
             self._guard_ai(draft)  # type: ignore[attr-defined]
+        if acct.transport == "gmail_mcp":
+            res, mid = gmail_mcp_ops.update_draft(self, acct, env, draft, source=source)  # type: ignore[arg-type]
+            self.carry_tags(env, res.draft_id)  # type: ignore[attr-defined]
+            return self._sync_draft_schedule(  # type: ignore[attr-defined]
+                acct, mid, draft, source, draft.send_at, res, old_message_id=env.message_id
+            )
         msg = self._build_replacement(acct, draft, source)
         with self.session(acct) as sess:  # type: ignore[attr-defined]
             sess.append(env.folder, msg.as_bytes(), ["\\Draft", "\\Seen"])
@@ -196,6 +208,9 @@ class DraftsMixin:
     def delete_draft(self, msg_id: int) -> None:
         env, acct = self._draft_env(msg_id)
         self.store.outbox_cancel_by_draft(env.account, env.message_id)  # type: ignore[attr-defined]
+        if acct.transport == "gmail_mcp":
+            gmail_mcp_ops.delete_draft(self, acct, env)  # type: ignore[arg-type]
+            return
         with self.session(acct) as sess:  # type: ignore[attr-defined]
             sess.select(env.folder)
             sess.delete([env.uid])

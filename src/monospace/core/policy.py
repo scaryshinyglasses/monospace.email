@@ -139,3 +139,23 @@ def check_agent_attachments(files: list[str], allowed: "Path | list[Path]") -> l
                 f"{roots[0]}, or ask the user to run `monospace agent-dirs add <folder>` in a terminal.")
         out.append(str(real))
     return out
+
+
+def snapshot_draft(draft) -> None:  # type: ignore[no-untyped-def]
+    """Copy queued attachments so the approved message is exactly what was reviewed."""
+    if not draft.attachments and not draft.inline_images:
+        return
+    import shutil
+    import uuid
+    from pathlib import Path
+
+    from monospace.core import paths, platform
+
+    target = paths.data_dir() / "outbox-files" / uuid.uuid4().hex
+    target.mkdir(parents=True)
+
+    def copy(src: str) -> str:
+        return str(shutil.copy2(src, platform.unique_path(target, Path(src).name)))
+
+    draft.attachments = [copy(src) for src in draft.attachments]
+    draft.inline_images = {cid: copy(src) for cid, src in draft.inline_images.items()}

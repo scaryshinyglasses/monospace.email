@@ -9,6 +9,8 @@ from monospace.cli.output import emit_json
 from monospace.core import paths, platform, secrets
 from monospace.core.auth import tokens
 from monospace.core.config import Config
+from monospace.core.gmail_mcp import GmailMcpSession
+from monospace.core.gmail_mcp_mime import resolve_endpoint
 from monospace.core.imap import ImapSession
 
 
@@ -46,13 +48,30 @@ def run(cfg: Config, *, as_json: bool = False, offline: bool = False) -> int:
     if not cfg.accounts:
         checks.append(("accounts", False, "none — run `monospace account add`"))
     for acct in cfg.accounts:
+        legacy_note = (
+            f" (legacy IMAP — run `monospace account migrate {acct.name}` to switch to Gmail MCP)"
+            if acct.provider == "gmail" and acct.transport == "imap" else ""
+        )
         if offline:
-            checks.append((f"account:{acct.name}", True, f"{acct.email} ({acct.auth}, ai_send={acct.ai_send})"))
+            checks.append((
+                f"account:{acct.name}", True,
+                f"{acct.email} ({acct.transport}/{acct.auth}, ai_send={acct.ai_send}){legacy_note}",
+            ))
             continue
         try:
-            with ImapSession(acct, tokens.resolve(acct, cfg.oauth), timeout=15) as sess:
-                n = len(sess.folders())
-            checks.append((f"account:{acct.name}", True, f"IMAP ok, {n} folders, ai_send={acct.ai_send}"))
+            cred = tokens.resolve(acct, cfg.oauth)
+            if acct.transport == "gmail_mcp":
+                ep = resolve_endpoint(acct, "human")
+                with GmailMcpSession(acct, cred, endpoint=ep, timeout=15) as sess:
+                    rep = sess.verify()
+                checks.append((
+                    f"account:{acct.name}", True,
+                    f"Gmail MCP ({ep}) ok, {rep['folders']} labels, {rep['tools']} tools, ai_send={acct.ai_send}",
+                ))
+            else:
+                with ImapSession(acct, cred, timeout=15) as sess:
+                    n = len(sess.folders())
+                checks.append((f"account:{acct.name}", True, f"IMAP ok, {n} folders, ai_send={acct.ai_send}{legacy_note}"))
         except Exception as exc:
             checks.append((f"account:{acct.name}", False, str(exc)))
     ok = all(c[1] for c in checks)

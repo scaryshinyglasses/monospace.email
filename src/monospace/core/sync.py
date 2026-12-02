@@ -127,3 +127,20 @@ def detect_roles(sess: ImapSession) -> dict[str, str]:
         if role and role != "inbox" and role not in roles:
             roles[role] = f.name
     return roles
+
+
+def sync_imap_account(svc, acct, folders: list[str] | None, all_folders: bool, stats: SyncStats) -> None:  # type: ignore[no-untyped-def]
+    try:
+        with svc.session(acct) as sess:
+            names = sync_folder_list(sess, svc.store, acct.name)
+            wanted = names if all_folders else [svc.resolve_folder(acct, f) for f in (folders or ["INBOX"])]
+            for name in wanted:
+                if name not in names:
+                    stats.errors.append(f"{acct.name}: no folder {name!r}")
+                    continue
+                new, removed = sync_folder(sess, svc.store, acct.name, name, tag_mode=acct.tags)
+                stats.folders += 1
+                stats.new += new
+                stats.removed += removed
+    except Exception as exc:  # report per account, keep going
+        stats.errors.append(f"{acct.name}: {exc}")

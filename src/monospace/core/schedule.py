@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from monospace.core import compose, paths, policy, smtp
+from monospace.core import compose, gmail_mcp_ops, paths, policy, smtp
 from monospace.core import sync as syncmod
 from monospace.core.compose import Draft
 from monospace.core.schedule_time import parse_send_at as parse_send_at
@@ -57,9 +57,16 @@ class ScheduleMixin:
         synced_draft = ""
         sent_synced = False
         errors = []
+        acct = self.account(account)  # type: ignore[attr-defined]
+        if acct.transport == "gmail_mcp":
+            synced_draft, sent_synced, errors = gmail_mcp_ops.sync_delivery_folders(
+                self, acct, draft_mid, sent_mid  # type: ignore[arg-type]
+            )
+            self.store.outbox_record_sync(item_id, synced_draft=synced_draft, sent_synced=sent_synced,  # type: ignore[attr-defined]
+                                         error=". ".join(errors))
+            return
         if draft_mid:
             try:
-                acct = self.account(account)  # type: ignore[attr-defined]
                 folder = acct.folder("drafts")
                 with self.session(acct, timeout=POST_SEND_IMAP_TIMEOUT) as sess:  # type: ignore[attr-defined]
                     sess.select(folder)

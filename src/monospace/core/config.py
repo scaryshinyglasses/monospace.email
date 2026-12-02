@@ -11,7 +11,14 @@ from monospace.core import paths
 
 AuthKind = Literal["password", "gmail_oauth", "outlook_oauth"]
 AiSend = Literal["draft", "confirm", "allow"]
+TransportKind = Literal["imap", "gmail_mcp"]
+McpEndpoint = Literal["auto", "v1", "v1self"]
 AI_SEND_VALUES: tuple[str, ...] = ("draft", "confirm", "allow")
+TRANSPORT_VALUES: tuple[str, ...] = ("imap", "gmail_mcp")
+MCP_ENDPOINT_VALUES: tuple[str, ...] = ("auto", "v1", "v1self")
+GMAIL_MCP_FOLDERS: dict[str, str] = {
+    "drafts": "DRAFT", "sent": "SENT", "trash": "TRASH", "archive": "ALL", "junk": "SPAM",
+}
 
 PRESETS: dict[str, dict[str, object]] = {
     "gmail": {
@@ -55,14 +62,20 @@ class Account:
     folders: dict[str, str] = field(default_factory=dict)
     signature: str = ""
     tags: str = "auto"  # auto (Gmail labels / IMAP keywords when the server has them) | local
+    transport: TransportKind = "imap"  # imap (legacy for Gmail) | gmail_mcp
+    mcp_endpoint: McpEndpoint = "auto"  # auto: human/allow -> v1, ai+(draft|confirm) -> v1self
+    cache_retention_days: int = 30  # enforced on sync for gmail_mcp accounts (0 = disabled)
 
     @property
     def login(self) -> str:
         return self.username or self.email
 
     def folder(self, role: str) -> str:
-        defaults = PRESETS.get(self.provider, PRESETS["custom"])["folders"]
-        return self.folders.get(role) or defaults.get(role, role.capitalize())  # type: ignore[union-attr]
+        if self.transport == "gmail_mcp":
+            defaults: dict[str, str] = GMAIL_MCP_FOLDERS
+        else:
+            defaults = PRESETS.get(self.provider, PRESETS["custom"])["folders"]  # type: ignore[assignment]
+        return self.folders.get(role) or defaults.get(role, role.capitalize())
 
     @property
     def from_header(self) -> str:
@@ -73,7 +86,11 @@ def account_from_preset(name: str, email: str, provider: str, *, use_oauth: bool
     preset = PRESETS[provider]
     auth = preset["oauth"] if (use_oauth and preset["oauth"]) else "password"
     fields = {k: v for k, v in preset.items() if k not in ("oauth", "folders")}
+    if provider == "gmail" and auth == "gmail_oauth" and "transport" not in over:
+        fields["transport"] = "gmail_mcp"
     fields.update(over)
+    if fields.get("transport") == "gmail_mcp" and auth != "gmail_oauth":
+        raise ValueError("gmail_mcp transport requires Google OAuth (gmail_oauth)")
     return Account(name=name, email=email, provider=provider, auth=auth, **fields)  # type: ignore[arg-type]
 
 
@@ -140,6 +157,12 @@ def load(path: Path | None = None) -> Config:
             raise ValueError(f"account {a.name}: ai_send must be one of {AI_SEND_VALUES}")
         if a.tags not in ("auto", "local"):
             raise ValueError(f"account {a.name}: tags must be 'auto' or 'local'")
+        if a.transport not in TRANSPORT_VALUES:
+            raise ValueError(f"account {a.name}: transport must be one of {TRANSPORT_VALUES}")
+        if a.mcp_endpoint not in MCP_ENDPOINT_VALUES:
+            raise ValueError(f"account {a.name}: mcp_endpoint must be one of {MCP_ENDPOINT_VALUES}")
+        if not isinstance(a.cache_retention_days, int) or isinstance(a.cache_retention_days, bool) or a.cache_retention_days < 0:
+            raise ValueError(f"account {a.name}: cache_retention_days must be a non-negative integer")
     return Config(
         accounts=accounts,
         oauth=_build(OAuthClients, raw.get("oauth", {})),

@@ -41,6 +41,7 @@ class AccountAddScreen(ModalScreen[bool]):
                 yield Input(placeholder="Account name (short, e.g. work)", id="name")
                 yield Input(placeholder="Display name (optional)", id="display")
                 yield Checkbox("Use an app password instead of OAuth", id="use-pw")
+                yield Checkbox("Use legacy IMAP/SMTP instead of Google Gmail MCP", id="use-legacy-imap")
                 with Vertical(id="servers"):
                     yield Label("IMAP server")
                     with Horizontal(classes="row"):
@@ -78,6 +79,8 @@ class AccountAddScreen(ModalScreen[bool]):
         self.query_one("#servers").display = self.provider == "custom"
         self.query_one("#use-pw", Checkbox).display = oauth
         self.query_one("#use-pw", Checkbox).value = False
+        self.query_one("#use-legacy-imap", Checkbox).display = oauth and self.provider == "gmail"
+        self.query_one("#use-legacy-imap", Checkbox).value = False
         self._sync_password_field()
         self.query_one("#email", Input).focus()
 
@@ -85,8 +88,11 @@ class AccountAddScreen(ModalScreen[bool]):
     def _sync_password_field(self, _event: object = None) -> None:
         pw = self._uses_password()
         self.query_one("#password").display = pw
+        self.query_one("#use-legacy-imap", Checkbox).display = (
+            self.provider == "gmail" and accounts.oauth_available(self.cfg, "gmail") and not pw
+        )
         hint = APP_PW_HELP.get(self.provider, "") if pw else \
-            f"You'll sign in with {'Google' if self.provider == 'gmail' else 'Microsoft'} next."
+            f"You'll sign in with {'Google (Gmail MCP)' if self.provider == 'gmail' else 'Microsoft'} next."
         self.query_one("#hint", Static).update(hint)
 
     def _uses_password(self) -> bool:
@@ -112,6 +118,8 @@ class AccountAddScreen(ModalScreen[bool]):
         if any(a.name == name for a in self.cfg.accounts):
             return self._error(f"An account named {name!r} already exists.")
         over: dict[str, object] = {"display_name": self._val("display")}
+        if self.provider == "gmail" and not self._uses_password() and self.query_one("#use-legacy-imap", Checkbox).value:
+            over["transport"] = "imap"
         if self.provider == "custom":
             if not (self._val("imap_host") and self._val("smtp_host")):
                 return self._error("IMAP and SMTP hosts are required.")
@@ -202,7 +210,8 @@ class AccountAddScreen(ModalScreen[bool]):
 
     def _verify(self) -> None:
         self.app.call_from_thread(self._error, "")
-        self.app.call_from_thread(self.query_one("#hint", Static).update, "Connecting to the IMAP server…")
+        label = "Connecting to Google Gmail MCP…" if (self.acct and self.acct.transport == "gmail_mcp") else "Connecting to the IMAP server…"
+        self.app.call_from_thread(self.query_one("#hint", Static).update, label)
         try:
             report = accounts.verify(self.cfg, self.acct)  # type: ignore[arg-type]
             accounts.save(self.cfg, self.acct)  # type: ignore[arg-type]

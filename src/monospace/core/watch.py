@@ -35,6 +35,12 @@ class Watcher:
         backoff = 15
         while not self.stop_event.is_set():
             try:
+                if acct.transport == "gmail_mcp":
+                    backoff = 15
+                    self._sync_mcp(acct)
+                    while not self.stop_event.wait(POLL_SECONDS):
+                        self._sync_mcp(acct)
+                    return
                 with self.svc.session(acct) as sess:
                     backoff = 15
                     self._sync(sess, acct)
@@ -53,6 +59,14 @@ class Watcher:
                 self.on_error(acct.name, str(exc))
                 self.stop_event.wait(backoff)
                 backoff = min(backoff * 2, BACKOFF_MAX)
+
+    def _sync_mcp(self, acct: Account) -> None:
+        before = {f.name for f in self.svc.store.folders(acct.name)}
+        stats = self.svc.sync(acct.name, ["INBOX"], flush=False)
+        if stats.errors:
+            raise RuntimeError("; ".join(stats.errors))
+        if stats.new or stats.removed or not before:
+            self.on_change(acct.name, "INBOX")
 
     def _sync(self, sess, acct: Account) -> None:  # type: ignore[no-untyped-def]
         before = {f.name for f in self.svc.store.folders(acct.name)}
