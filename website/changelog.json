@@ -6,6 +6,11 @@
       "date": null,
       "entries": [
         {
+          "text": "Add Google Gmail MCP transport with policy-driven endpoints and account migration",
+          "sha": "9d8f4b8",
+          "url": "https://github.com/scaryshinyglasses/monospace.email/commit/9d8f4b8"
+        },
+        {
           "text": "Sync Drafts and Sent safely after scheduled delivery",
           "sha": "1ec0942",
           "url": "https://github.com/scaryshinyglasses/monospace.email/commit/1ec0942"
