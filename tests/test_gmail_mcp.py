@@ -300,3 +300,11 @@ def test_prepare_migrate_legacy_imap_account():
     assert legacy.transport == "gmail_mcp"
     assert legacy.auth == "gmail_oauth"
     assert legacy.folder("drafts") == "DRAFT" and legacy.folder("sent") == "SENT"
+
+
+def test_cold_cli_import_has_no_circular_imports():
+    import subprocess
+    import sys
+
+    res = subprocess.run([sys.executable, "-c", "import monospace.cli.main"], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr

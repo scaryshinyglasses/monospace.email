@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from monospace.core import policy
 from monospace.core.compose import Draft
 from monospace.core.config import Account
-from monospace.core.gmail_mcp import ElicitationRequiredError, GmailMcpError
+from monospace.core.gmail_mcp_client import ElicitationRequiredError, GmailMcpError
 from monospace.core.gmail_mcp_mime import draft_to_mcp_args
 
 if TYPE_CHECKING:
