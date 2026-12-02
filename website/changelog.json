@@ -6,6 +6,11 @@
       "date": null,
       "entries": [
         {
+          "text": "Sync Drafts and Sent safely after scheduled delivery",
+          "sha": "1ec0942",
+          "url": "https://github.com/scaryshinyglasses/monospace.email/commit/1ec0942"
+        },
+        {
           "text": "Add email and draft scheduling (TUI, CLI, MCP)",
           "sha": "4e7783d",
           "url": "https://github.com/scaryshinyglasses/monospace.email/commit/4e7783d"
