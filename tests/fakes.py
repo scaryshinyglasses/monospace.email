@@ -71,6 +71,9 @@ class FakeSession:
     def all_uids(self) -> list[int]:
         return sorted(self._f()["msgs"])
 
+    def uids_by_message_id(self, message_id: str) -> list[int]:
+        return [h.uid for h in self.headers(self.all_uids()) if h.message_id == message_id]
+
     def headers(self, uids: list[int]) -> list[HeaderInfo]:
         out = []
         for u in uids:

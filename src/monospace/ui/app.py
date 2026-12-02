@@ -54,6 +54,7 @@ class MonospaceApp(App):
             self.start_watcher()
         if self._watch:
             self.set_interval(15, self.flush_scheduled)
+            self.flush_scheduled()
         if self.svc.cfg.settings.check_updates:
             self.check_for_update()
 
@@ -89,10 +90,15 @@ class MonospaceApp(App):
     def _watch_error(self, account: str, err: str) -> None:
         self.call_from_thread(self.notify, f"{account}: {err}", severity="warning", timeout=6)
 
-    def _refresh_main(self) -> None:
+    def _refresh_main(self, *, delivery_folders_only: bool = False) -> None:
         for screen in self.screen_stack:
             if isinstance(screen, MainScreen):
-                screen.refresh_from_cache()
+                screen.refresh_from_cache(delivery_folders_only=delivery_folders_only)
+
+    def _refresh_delivery_views(self, *, delivery_folders_only: bool) -> None:
+        self._refresh_main(delivery_folders_only=delivery_folders_only)
+        if isinstance(self.screen, OutboxScreen):
+            self.screen.reload(if_changed=True)
 
     def on_unmount(self) -> None:
         if self.watcher:
@@ -191,10 +197,10 @@ class MonospaceApp(App):
     @work(thread=True, group="schedule-flush", exit_on_error=False)
     def flush_scheduled(self) -> None:
         sent = self.svc.flush_scheduled()
-        if sent:
-            for res in sent:
-                self.call_from_thread(self.notify, f"✓ Sent scheduled mail ({res.detail})")
-            self.call_from_thread(self._refresh_main)
+        for res in sent:
+            self.call_from_thread(self.notify, f"✓ Sent scheduled mail ({res.detail})")
+        # The daemon or a retry may have updated Drafts or Sent without delivering anything here.
+        self.call_from_thread(self._refresh_delivery_views, delivery_folders_only=not sent)
 
     @work(thread=True, group="attachment")
     def save_attachment(self, msg_id: int, index: int) -> None:
@@ -209,7 +215,7 @@ class MonospaceApp(App):
         self.call_from_thread(self.notify, f"Saved {path}{note}", timeout=8)
 
     def open_outbox(self) -> None:
-        self.push_screen(OutboxScreen())
+        self.push_screen(OutboxScreen(), lambda _: self._refresh_main(delivery_folders_only=True))
 
     def open_account_wizard(self) -> None:
         def done(added: bool | None) -> None:

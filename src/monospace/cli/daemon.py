@@ -22,7 +22,7 @@ def loop(svc: Service, interval: int, stop: threading.Event | None = None) -> No
         sent = svc.flush_scheduled()
         if sent:
             info(f"{time.strftime('%H:%M:%S')} sent {len(sent)} scheduled message(s)")
-        stats = svc.sync()
+        stats = svc.sync(flush=False)
         for err in stats.errors:
             info(f"error: {err}")
         if stats.new:

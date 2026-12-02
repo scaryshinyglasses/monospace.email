@@ -67,8 +67,11 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
         except LookupError as exc:
             raise ServiceError(str(exc)) from exc
 
-    def session(self, acct: Account) -> ImapSession:
-        return self._session_factory(acct, self._credentials(acct))
+    def session(self, acct: Account, *, timeout: float | None = None) -> ImapSession:
+        sess = self._session_factory(acct, self._credentials(acct))
+        if timeout is not None:
+            sess.timeout = timeout
+        return sess
 
     def envelope(self, msg_id: int) -> Envelope:
         env = self.store.get(msg_id)
@@ -89,8 +92,9 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
                  "ai_send": a.ai_send} for a in self.cfg.accounts]
 
     def sync(self, account: str | None = None, folders: list[str] | None = None,
-             all_folders: bool = False) -> syncmod.SyncStats:
-        self.flush_scheduled()
+             all_folders: bool = False, *, flush: bool = True) -> syncmod.SyncStats:
+        if flush:
+            self.flush_scheduled()
         stats = syncmod.SyncStats()
         targets = [self.account(account)] if account else list(self.cfg.accounts)
         for acct in targets:
@@ -254,20 +258,25 @@ class Service(DraftsMixin, FoldersMixin, TagsMixin, QueryMixin, ScheduleMixin):
         res = self._drafted(acct, msg["Message-ID"], f"saved to {folder}")
         return self._sync_draft_schedule(acct, str(msg["Message-ID"]), draft, source, when, res)
 
-    def send_now(self, account: str | None, draft: Draft, *, untrusted: bool = False) -> SendResult:
-        acct = self.account(account)
+    def _send_smtp(self, acct: Account, draft: Draft, *, untrusted: bool) -> tuple[SendResult, str, bytes | None]:
         rcpts = draft.recipients()
         if not rcpts:
             raise ServiceError("no recipients")
         msg = self._build(acct, draft, untrusted=untrusted)
+        raw = msg.as_bytes() if acct.provider == "custom" else None
         self._sender(acct, self._credentials(acct), msg, rcpts)
-        if acct.provider == "custom":  # Gmail / Microsoft file sent mail themselves
+        return SendResult("sent", acct.name, f"sent to {', '.join(rcpts)}"), str(msg["Message-ID"]), raw
+
+    def send_now(self, account: str | None, draft: Draft, *, untrusted: bool = False) -> SendResult:
+        acct = self.account(account)
+        res, _, raw = self._send_smtp(acct, draft, untrusted=untrusted)
+        if raw is not None:  # Gmail / Microsoft file sent mail themselves
             try:
                 with self.session(acct) as sess:
-                    sess.append(acct.folder("sent"), msg.as_bytes(), ["\\Seen"])
+                    sess.append(acct.folder("sent"), raw, ["\\Seen"])
             except Exception:
                 pass
-        return SendResult("sent", acct.name, f"sent to {', '.join(rcpts)}")
+        return res
 
     def submit(self, account: str | None, draft: Draft, source: policy.Source, *,
                trusted: bool = False, send_at: str | None = None) -> SendResult:

@@ -60,7 +60,7 @@ def cache_body(store: Store, msg_id: int, raw: bytes) -> mime.ParsedMessage:
 
 def sync_folder(sess: ImapSession, store: Store, account: str, folder: str, *,
                 initial_limit: int = INITIAL_LIMIT, prefetch: int = PREFETCH,
-                tag_mode: str = "auto") -> tuple[int, int]:
+                tag_mode: str = "auto", refresh_existing: bool = True) -> tuple[int, int]:
     uidvalidity, uidnext, _exists = sess.select(folder, readonly=True)
     cached = store.folder(account, folder) or Folder(account=account, name=folder)
     if cached.uidvalidity and cached.uidvalidity != uidvalidity:
@@ -80,16 +80,16 @@ def sync_folder(sess: ImapSession, store: Store, account: str, folder: str, *,
     for h in sess.headers(new_uids):
         store.upsert_envelope(_envelope(account, folder, uidvalidity, h))
 
-    still_known = [u for u in known if u in server_set]
-    if still_known and len(still_known) <= FLAG_REFRESH_MAX:
+    still_known = [u for u in known if u in server_set] if refresh_existing else []
+    refreshed = still_known if len(still_known) <= FLAG_REFRESH_MAX else []
+    if refreshed:
         mapping = store.uids(account, folder)
-        for uid, fl in sess.flags(still_known).items():
+        for uid, fl in sess.flags(refreshed).items():
             if uid in mapping:
                 store.set_flags(mapping[uid], fl)
 
     if tag_mode != "local":
-        refreshed = new_uids + (still_known if len(still_known) <= FLAG_REFRESH_MAX else [])
-        sync_server_tags(sess, store, account, folder, refreshed)
+        sync_server_tags(sess, store, account, folder, new_uids + refreshed)
 
     if prefetch:
         for env in store.list(account, folder, limit=prefetch):

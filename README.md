@@ -151,6 +151,9 @@ In the composer, **Attachments** are files the recipient downloads and **Inline 
 Write an inline image as `logo.png;width=120;position=top`, or place it yourself with `![Logo](logo.png)`.
 
 In compose, `Ctrl+S` sends, `Ctrl+L` schedules (`30m`, `2h`, `tomorrow 09:00`, `YYYY-MM-DD HH:MM`), and `Ctrl+D` saves a draft.
+After a scheduled send, monospace removes the linked draft and syncs Drafts and Sent. It retries interrupted
+IMAP updates automatically. If the SMTP server disconnects before confirming acceptance, the item appears as
+`uncertain` in Outbox & Scheduled for you to check before sending again.
 
 ### Tags
 

@@ -77,15 +77,32 @@ class MainScreen(Screen):
         self.query_one(MessageList).focus()
 
     # ---- data ----------------------------------------------------------
-    def refresh_from_cache(self) -> None:
-        self._populate_tree()
+    def refresh_from_cache(self, *, delivery_folders_only: bool = False) -> None:
+        if delivery_folders_only:
+            if not self.account or self.tag or self.searching:
+                return
+            acct = self.svc.account(self.account)
+            if self.folder not in (acct.folder("drafts"), acct.folder("sent")):
+                return
+        else:
+            self._populate_tree()
         if self.searching:
             return
         self.sub_title = f"{self.account or 'no account'} · {'#' + self.tag if self.tag else self.folder}"
         if self.account:
             envs = (self.svc.tagged(self.account, self.tag, limit=500) if self.tag
                     else self.svc.list(self.account, self.folder, limit=500))
-            self.query_one(MessageList).load(envs)
+            messages = self.query_one(MessageList)
+            if delivery_folders_only:
+                if envs == list(messages.envelopes.values()):
+                    return
+                self._populate_tree()
+            messages.load(envs)
+            reader = self.query_one(Reader)
+            if reader.envelope and reader.envelope.id not in messages.envelopes:
+                if self._preview:
+                    self._preview.stop()
+                reader.clear_message()
 
     def _populate_tree(self) -> None:
         accts = self.svc.cfg.accounts
@@ -134,8 +151,11 @@ class MainScreen(Screen):
         self.app.call_from_thread(self._show, env, pm)
 
     def _show(self, env, pm) -> None:  # type: ignore[no-untyped-def]
+        messages = self.query_one(MessageList)
+        if env.id not in messages.envelopes:
+            return
         self.query_one(Reader).show(env, pm)
-        self.query_one(MessageList).update_envelope(env)
+        messages.update_envelope(env)
         self._populate_tree()
 
     def _current(self) -> int | None:

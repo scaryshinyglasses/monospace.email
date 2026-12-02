@@ -143,6 +143,11 @@ class ImapSession:
     def all_uids(self) -> list[int]:
         return sorted(self.c.search("ALL"))
 
+    def uids_by_message_id(self, message_id: str) -> list[int]:
+        candidates = self.c.search(["HEADER", "Message-ID", message_id])
+        # IMAP HEADER search matches substrings. Verify the exact header before deleting.
+        return [h.uid for h in self.headers(candidates) if h.message_id == message_id]
+
     def uids_since(self, uid: int) -> list[int]:
         return sorted(u for u in self.c.search(["UID", f"{uid + 1}:*"]) if u > uid)
 

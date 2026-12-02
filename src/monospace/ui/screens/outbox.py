@@ -44,10 +44,14 @@ class OutboxScreen(ModalScreen[None]):
         table.add_columns("#", "Account", "Status", "Send at", "To", "Subject")
         self.reload()
 
-    def reload(self) -> None:
+    def reload(self, *, if_changed: bool = False) -> None:
+        items = {str(i["id"]): i for i in self.svc.outbox(include_scheduled=True)}
+        if if_changed and items == self.items:
+            return
         table = self.query_one("#items", DataTable)
+        selected = self._selected()
         table.clear()
-        self.items = {str(i["id"]): i for i in self.svc.outbox(include_scheduled=True)}
+        self.items = items
         for key, it in self.items.items():
             d = it["draft"]
             send_at = (it.get("send_at") or "")[:16].replace("T", " ") or "now (on approve)"
@@ -56,7 +60,11 @@ class OutboxScreen(ModalScreen[None]):
         if not self.items:
             self.query_one("#meta", Static).update("Nothing waiting or scheduled. 🎉")
             self.query_one("#body", Static).update("")
-        table.focus()
+        if if_changed:
+            if selected and str(selected["id"]) in self.items:
+                table.move_cursor(row=table.get_row_index(str(selected["id"])))
+        else:
+            table.focus()
 
     def _selected(self) -> dict | None:
         table = self.query_one("#items", DataTable)
@@ -136,12 +144,15 @@ class OutboxScreen(ModalScreen[None]):
     def action_reject(self) -> None:
         it = self._selected()
         if it:
-            if it["status"] == "scheduled":
-                self.svc.outbox_cancel(it["id"])
-                self.notify(f"Cancelled #{it['id']}")
-            else:
-                self.svc.outbox_reject(it["id"])
-                self.notify(f"Rejected #{it['id']}")
+            try:
+                if it["status"] == "scheduled":
+                    self.svc.outbox_cancel(it["id"])
+                    self.notify(f"Cancelled #{it['id']}")
+                else:
+                    self.svc.outbox_reject(it["id"])
+                    self.notify(f"Rejected #{it['id']}")
+            except Exception as exc:
+                self.notify(f"Could not withdraw item: {exc}", severity="error")
             self.reload()
 
     @on(Button.Pressed, "#close")

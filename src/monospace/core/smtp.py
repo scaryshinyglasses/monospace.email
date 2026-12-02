@@ -14,6 +14,10 @@ class SmtpError(Exception):
     pass
 
 
+class SmtpDeliveryUncertain(SmtpError):
+    """The connection failed while submitting mail and acceptance could not be confirmed."""
+
+
 async def send(acct: Account, cred: Credential | None, msg: EmailMessage, recipients: list[str]) -> None:
     if not recipients:
         raise SmtpError("no recipients")
@@ -27,7 +31,10 @@ async def send(acct: Account, cred: Credential | None, msg: EmailMessage, recipi
                 await client.auth_xoauth2(cred.user, cred.secret)
             else:
                 await client.login(cred.user, cred.secret)
-        await client.send_message(msg, sender=acct.email, recipients=recipients)
+        try:
+            await client.send_message(msg, sender=acct.email, recipients=recipients)
+        except (aiosmtplib.SMTPTimeoutError, aiosmtplib.SMTPServerDisconnected) as exc:
+            raise SmtpDeliveryUncertain(f"{acct.name}: SMTP delivery could not be confirmed: {exc}") from exc
     except aiosmtplib.SMTPException as exc:
         raise SmtpError(f"{acct.name}: SMTP send failed: {exc}") from exc
     except OSError as exc:
@@ -35,6 +42,7 @@ async def send(acct: Account, cred: Credential | None, msg: EmailMessage, recipi
     finally:
         if client.is_connected:
             try:
-                await client.quit()
+                await client.quit(timeout=2)
             except Exception:
                 pass
+        client.close()

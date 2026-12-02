@@ -10,123 +10,27 @@ AI callers on ``ai_send=draft`` accounts save ``X-Monospace-Send-At`` on the IMA
 
 from __future__ import annotations
 
-import re
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from monospace.core import compose, paths, policy
+from monospace.core import compose, paths, policy, smtp
+from monospace.core import sync as syncmod
 from monospace.core.compose import Draft
+from monospace.core.schedule_time import parse_send_at as parse_send_at
 
 if TYPE_CHECKING:
     from monospace.core.config import Account
     from monospace.core.service import SendResult
 
-_REL = re.compile(r"^(?:in\s+|\+)?(\d{1,5})\s*(s|sec|secs|m|min|mins|h|hr|hrs|d|day|days|w|wk|wks)$")
-_REL_UNITS = {
-    "s": timedelta(seconds=1), "sec": timedelta(seconds=1), "secs": timedelta(seconds=1),
-    "m": timedelta(minutes=1), "min": timedelta(minutes=1), "mins": timedelta(minutes=1),
-    "h": timedelta(hours=1), "hr": timedelta(hours=1), "hrs": timedelta(hours=1),
-    "d": timedelta(days=1), "day": timedelta(days=1), "days": timedelta(days=1),
-    "w": timedelta(weeks=1), "wk": timedelta(weeks=1), "wks": timedelta(weeks=1),
-}
-_CLOCK = re.compile(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$")
-_DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_WEEKDAYS = {
-    "monday": 0, "mon": 0, "tuesday": 1, "tue": 1, "wednesday": 2, "wed": 2,
-    "thursday": 3, "thu": 3, "friday": 4, "fri": 4, "saturday": 5, "sat": 5, "sunday": 6, "sun": 6,
-}
+POST_SEND_IMAP_TIMEOUT = 5
 
 
 def _err(msg: str) -> Exception:
     from monospace.core.service import ServiceError
 
     return ServiceError(msg)
-
-
-def _parse_clock(text: str, *, allow_bare_hour: bool = False) -> tuple[int, int] | None:
-    m = _CLOCK.match(text.strip().lower())
-    if not m or (not allow_bare_hour and m.group(2) is None and m.group(3) is None):
-        return None
-    hour, minute, ampm = int(m.group(1)), int(m.group(2) or 0), m.group(3)
-    if minute >= 60:
-        return None
-    if ampm:
-        if not 1 <= hour <= 12:
-            return None
-        hour = (0 if hour == 12 else hour) + (12 if ampm == "pm" else 0)
-    elif hour >= 24:
-        return None
-    return hour, minute
-
-
-def parse_send_at(value: str, *, now: datetime | None = None) -> str:
-    """Parse a future schedule string into an ISO-8601 UTC timestamp.
-
-    Accepts relative offsets (``30m``, ``in 2h``, ``+1d``), natural times (``tomorrow``,
-    ``tomorrow 14:30``, ``today 6pm``, ``monday 09:00``, ``18:00``, ``9am``), and ISO dates/datetimes
-    (``2026-11-21``, ``2026-11-21 09:00``, ``2026-11-21T09:00:00+05:30``).
-    """
-    raw = (value or "").strip()
-    if not raw:
-        raise _err("send_at cannot be empty")
-    now = now or datetime.now(timezone.utc)
-    local_now = now.astimezone()
-    low = re.sub(r"\s+", " ", raw.lower())
-
-    m = _REL.match(low)
-    if m:
-        dt = now + int(m.group(1)) * _REL_UNITS[m.group(2)]
-        return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
-
-    dt_local: datetime | None = None
-    if low.startswith(("tomorrow", "today")):
-        is_tomorrow = low.startswith("tomorrow")
-        rest = low[8 if is_tomorrow else 5:].strip()
-        if rest.startswith("at "):
-            rest = rest[3:].strip()
-        hm = (9, 0) if (is_tomorrow and not rest) else _parse_clock(rest, allow_bare_hour=True) if rest else None
-        if hm is None:
-            raise _err(f"bad schedule time {value!r}: try 'tomorrow 09:00', 'in 2h', or 'YYYY-MM-DD HH:MM'")
-        base = local_now.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0)
-        dt_local = base + timedelta(days=1 if is_tomorrow else 0)
-    elif low.split(" ", 1)[0] in _WEEKDAYS:
-        parts = low.split(" ", 1)
-        target_wd = _WEEKDAYS[parts[0]]
-        rest = parts[1].strip() if len(parts) > 1 else ""
-        if rest.startswith("at "):
-            rest = rest[3:].strip()
-        hm = _parse_clock(rest, allow_bare_hour=True) if rest else (9, 0)
-        if hm is None:
-            raise _err(f"bad schedule time {value!r}")
-        days_ahead = (target_wd - local_now.weekday()) % 7
-        candidate = local_now.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0) + timedelta(days=days_ahead)
-        dt_local = candidate if candidate > local_now else candidate + timedelta(days=7)
-    else:
-        hm = _parse_clock(low)
-        if hm is not None:
-            candidate = local_now.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0)
-            dt_local = candidate if candidate > local_now else candidate + timedelta(days=1)
-        elif _DATE_ONLY.match(raw):
-            try:
-                d = datetime.fromisoformat(raw)
-            except ValueError as exc:
-                raise _err(f"bad schedule date {value!r}") from exc
-            dt_local = d.replace(hour=9, minute=0, second=0, microsecond=0, tzinfo=local_now.tzinfo)
-        else:
-            try:
-                parsed = datetime.fromisoformat(raw)
-            except ValueError as exc:
-                raise _err(
-                    f"bad schedule time {value!r}: use '30m', '2h', 'tomorrow 09:00', or 'YYYY-MM-DD[THH:MM]'"
-                ) from exc
-            dt_local = parsed.replace(tzinfo=local_now.tzinfo) if parsed.tzinfo is None else parsed
-
-    dt_utc = dt_local.astimezone(timezone.utc)
-    if dt_utc <= now:
-        raise _err(f"send_at must be in the future (got {value!r} → {dt_utc.isoformat(timespec='seconds')})")
-    return dt_utc.isoformat(timespec="seconds")
 
 
 class ScheduleMixin:
@@ -142,17 +46,76 @@ class ScheduleMixin:
             if not Path(f).resolve().is_relative_to(snap):
                 raise _err(f"refusing outbox item {item['id']}: file outside snapshot dir: {f}")
 
-    def _cleanup_linked_draft(self, account: str, draft_message_id: str) -> None:
-        if not draft_message_id:
-            return
+    def _sync_delivered_mail(self) -> None:
+        with self.store.outbox_sync_slot() as acquired:  # type: ignore[attr-defined]
+            if not acquired:
+                return
+            for item_id, account, draft_mid, sent_mid in self.store.outbox_needing_sync():  # type: ignore[attr-defined]
+                self._sync_delivery_folders(item_id, account, draft_mid, sent_mid)
+
+    def _sync_delivery_folders(self, item_id: int, account: str, draft_mid: str, sent_mid: str) -> None:
+        synced_draft = ""
+        sent_synced = False
+        errors = []
+        if draft_mid:
+            try:
+                acct = self.account(account)  # type: ignore[attr-defined]
+                folder = acct.folder("drafts")
+                with self.session(acct, timeout=POST_SEND_IMAP_TIMEOUT) as sess:  # type: ignore[attr-defined]
+                    sess.select(folder)
+                    uids = sess.uids_by_message_id(draft_mid)
+                    if uids:
+                        sess.delete(uids)
+                    syncmod.sync_folder(sess, self.store, acct.name, folder, prefetch=0, tag_mode=acct.tags)  # type: ignore[attr-defined]
+                synced_draft = draft_mid
+            except Exception as exc:
+                errors.append(f"Draft sync failed: {exc}")
+        if sent_mid:
+            try:
+                sent_synced = self._sync_sent_copy(item_id, account, sent_mid)
+            except Exception as exc:
+                errors.append(f"Sent sync failed: {exc}")
+        self.store.outbox_record_sync(item_id, synced_draft=synced_draft, sent_synced=sent_synced,  # type: ignore[attr-defined]
+                                     error=". ".join(errors))
+
+    def _sync_sent_copy(self, item_id: int, account: str, message_id: str) -> bool:
+        acct = self.account(account)  # type: ignore[attr-defined]
+        folder = acct.folder("sent")
+        raw = self.store.outbox_sent_copy(item_id)  # type: ignore[attr-defined]
+        with self.session(acct, timeout=POST_SEND_IMAP_TIMEOUT) as sess:  # type: ignore[attr-defined]
+            sess.select(folder, readonly=True)
+            # An APPEND can succeed before a timeout. Check the same Message-ID before retrying.
+            if not sess.uids_by_message_id(message_id):
+                if raw is None:
+                    return False  # provider-managed Sent copy has not arrived yet
+                sess.append(folder, raw, ["\\Seen"])
+            syncmod.sync_folder(sess, self.store, acct.name, folder, prefetch=0,  # type: ignore[attr-defined]
+                                tag_mode=acct.tags, refresh_existing=False)
+        return True
+
+    def _deliver_outbox_item(self, item: dict) -> "SendResult | None":
+        item_id, previous = item["id"], item["status"]
+        if not self.store.outbox_set(  # type: ignore[attr-defined]
+            item_id, "sending", previous=previous, send_at=item.get("send_at") or ""
+        ):
+            return None
+        # Re-read after claiming so a same-time edit cannot leave us sending an old snapshot.
+        item = self.store.outbox_get(item_id)  # type: ignore[attr-defined]
         try:
-            acct = self.account(account)  # type: ignore[attr-defined]
-            folder = acct.folder("drafts")
-            env = self.store.by_message_id(acct.name, folder, draft_message_id)  # type: ignore[attr-defined]
-            if env is not None:
-                self.delete_draft(env.id)  # type: ignore[attr-defined]
-        except Exception:
-            pass
+            self._verify_ai_snapshot(item)
+            acct = self.account(item["account"])  # type: ignore[attr-defined]
+            res, message_id, raw = self._send_smtp(  # type: ignore[attr-defined]
+                acct, Draft.from_dict(item["draft"]), untrusted=item["source"] == "ai"
+            )
+        except smtp.SmtpDeliveryUncertain as exc:
+            self.store.outbox_set(item_id, "uncertain", str(exc), previous="sending")  # type: ignore[attr-defined]
+            raise
+        except Exception as exc:
+            self.store.outbox_set(item_id, previous, str(exc), previous="sending")  # type: ignore[attr-defined]
+            raise
+        # Persist SMTP success before any IMAP work, including Sent filing and draft cleanup.
+        self.store.outbox_mark_sent(item_id, message_id, raw)  # type: ignore[attr-defined]
+        return res
 
     def _set_linked_draft_header(self, account: str, draft_message_id: str, send_at: str) -> str:
         """Best-effort update of ``X-Monospace-Send-At`` on the linked IMAP draft; returns new Message-ID."""
@@ -236,12 +199,12 @@ class ScheduleMixin:
     # ---- outbox & schedule queries / mutations -------------------------
     def outbox(self, *, include_scheduled: bool = False) -> list[dict]:
         if include_scheduled:
-            return self.store.outbox(("pending", "scheduled"))  # type: ignore[attr-defined]
+            return self.store.outbox(("pending", "scheduled", "sending", "uncertain"))  # type: ignore[attr-defined]
         return self.store.outbox("pending")  # type: ignore[attr-defined]
 
     def scheduled(self, account: str | None = None) -> list[dict]:
         acct_name = self.account(account).name if account else None  # type: ignore[attr-defined]
-        items = [i for i in self.store.outbox(("pending", "scheduled"))  # type: ignore[attr-defined]
+        items = [i for i in self.outbox(include_scheduled=True)
                  if i.get("send_at") or i["status"] == "scheduled"]
         if acct_name:
             items = [i for i in items if i["account"] == acct_name]
@@ -253,8 +216,10 @@ class ScheduleMixin:
             raise _err(f"no pending or scheduled item {item_id}")
         when = parse_send_at(send_at)
         draft_dict = {**item["draft"], "send_at": when}
+        if not self.store.outbox_reschedule(item_id, item["status"], when, draft_dict):  # type: ignore[attr-defined]
+            raise _err(f"outbox item {item_id} changed while rescheduling")
         new_mid = self._set_linked_draft_header(item["account"], item.get("draft_message_id", ""), when)
-        self.store.outbox_reschedule(item_id, when, draft_dict, new_mid)  # type: ignore[attr-defined]
+        self.store.outbox_relink_draft(item_id, when, new_mid)  # type: ignore[attr-defined]
         return self.store.outbox_get(item_id)  # type: ignore[attr-defined]
 
     def outbox_approve(self, item_id: int, *, send_now: bool = False,
@@ -264,7 +229,6 @@ class ScheduleMixin:
         item = self.store.outbox_get(item_id)  # type: ignore[attr-defined]
         if not item or item["status"] not in ("pending", "scheduled"):
             raise _err(f"no pending outbox item {item_id}")
-        self._verify_ai_snapshot(item)
         send_at = item.get("send_at") or ""
         ref_now = now or datetime.now(timezone.utc)
         if item["status"] == "pending" and send_at and not send_now:
@@ -273,18 +237,16 @@ class ScheduleMixin:
             except ValueError:
                 due = True
             if not due:
-                self.store.outbox_set(item_id, "scheduled")  # type: ignore[attr-defined]
+                self._verify_ai_snapshot(item)
+                if not self.store.outbox_set(item_id, "scheduled", previous="pending", send_at=send_at):  # type: ignore[attr-defined]
+                    raise _err(f"outbox item {item_id} changed while approving")
                 return SendResult("scheduled", item["account"],
                                   f"approved; scheduled for {send_at} (#{item_id})",
                                   outbox_id=item_id, send_at=send_at)
-        try:
-            res = self.send_now(item["account"], Draft.from_dict(item["draft"]),  # type: ignore[attr-defined]
-                                untrusted=item["source"] == "ai")
-        except Exception as exc:
-            self.store.outbox_set(item_id, item["status"], str(exc))  # type: ignore[attr-defined]
-            raise
-        self.store.outbox_set(item_id, "sent")  # type: ignore[attr-defined]
-        self._cleanup_linked_draft(item["account"], item.get("draft_message_id", ""))
+        res = self._deliver_outbox_item(item)
+        if res is None:
+            raise _err(f"outbox item {item_id} changed while approving")
+        self._sync_delivered_mail()
         return res
 
     def outbox_review(self, item: dict) -> str:
@@ -295,17 +257,19 @@ class ScheduleMixin:
     def outbox_cancel(self, item_id: int) -> None:
         """Withdraw a pending or scheduled item (AI callers may do this — it never sends anything)."""
         item = self.store.outbox_get(item_id)  # type: ignore[attr-defined]
-        if not item or item["status"] not in ("pending", "scheduled"):
+        if not item or item["status"] not in ("pending", "scheduled") or not self.store.outbox_set(  # type: ignore[attr-defined]
+            item_id, "cancelled", previous=item["status"], send_at=item.get("send_at") or ""
+        ):
             raise _err(f"no pending or scheduled outbox item {item_id}")
-        self.store.outbox_set(item_id, "cancelled")  # type: ignore[attr-defined]
         if item.get("draft_message_id"):
             self._set_linked_draft_header(item["account"], item["draft_message_id"], "")
 
     def outbox_reject(self, item_id: int) -> None:
         item = self.store.outbox_get(item_id)  # type: ignore[attr-defined]
-        if not item:
-            raise _err(f"no outbox item {item_id}")
-        self.store.outbox_set(item_id, "rejected")  # type: ignore[attr-defined]
+        if not item or item["status"] not in ("pending", "scheduled", "uncertain") or not self.store.outbox_set(  # type: ignore[attr-defined]
+            item_id, "rejected", previous=item["status"], send_at=item.get("send_at") or ""
+        ):
+            raise _err(f"no reviewable outbox item {item_id}")
         if item.get("draft_message_id"):
             self._set_linked_draft_header(item["account"], item["draft_message_id"], "")
 
@@ -322,14 +286,13 @@ class ScheduleMixin:
                 except ValueError:
                     pass
             try:
-                self._verify_ai_snapshot(item)
-                res = self.send_now(item["account"], Draft.from_dict(item["draft"]),  # type: ignore[attr-defined]
-                                    untrusted=item["source"] == "ai")
-                res.outbox_id = item["id"]
-                res.send_at = send_at or None
-                self.store.outbox_set(item["id"], "sent")  # type: ignore[attr-defined]
-                self._cleanup_linked_draft(item["account"], item.get("draft_message_id", ""))
-                sent_results.append(res)
-            except Exception as exc:
-                self.store.outbox_set(item["id"], "scheduled", str(exc))  # type: ignore[attr-defined]
+                res = self._deliver_outbox_item(item)
+            except Exception:
+                continue  # failure is recorded by the delivery attempt
+            if res is None:
+                continue
+            res.outbox_id = item["id"]
+            res.send_at = send_at or None
+            sent_results.append(res)
+        self._sync_delivered_mail()
         return sent_results
