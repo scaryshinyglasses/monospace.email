@@ -6,6 +6,7 @@ only adds commits it hasn't seen. Releases: https://github.com/scaryshinyglasses
 
 ## Unreleased
 
+- Fix circular import in Gmail MCP startup path ([d4608c9](https://github.com/scaryshinyglasses/monospace.email/commit/d4608c9))
 - Add Google Gmail MCP transport with policy-driven endpoints and account migration ([9d8f4b8](https://github.com/scaryshinyglasses/monospace.email/commit/9d8f4b8))
 - Sync Drafts and Sent safely after scheduled delivery ([1ec0942](https://github.com/scaryshinyglasses/monospace.email/commit/1ec0942))
 - Add email and draft scheduling (TUI, CLI, MCP) ([4e7783d](https://github.com/scaryshinyglasses/monospace.email/commit/4e7783d))

@@ -6,6 +6,11 @@
       "date": null,
       "entries": [
         {
+          "text": "Fix circular import in Gmail MCP startup path",
+          "sha": "d4608c9",
+          "url": "https://github.com/scaryshinyglasses/monospace.email/commit/d4608c9"
+        },
+        {
           "text": "Add Google Gmail MCP transport with policy-driven endpoints and account migration",
           "sha": "9d8f4b8",
           "url": "https://github.com/scaryshinyglasses/monospace.email/commit/9d8f4b8"

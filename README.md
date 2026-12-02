@@ -79,6 +79,7 @@ A local SQLite cache with full-text search, and new mail pushed over IMAP IDLE.
 
 **Unreleased**
 
+- Fix circular import in Gmail MCP startup path ([d4608c9](https://github.com/scaryshinyglasses/monospace.email/commit/d4608c9))
 - Add Google Gmail MCP transport with policy-driven endpoints and account migration ([9d8f4b8](https://github.com/scaryshinyglasses/monospace.email/commit/9d8f4b8))
 - Sync Drafts and Sent safely after scheduled delivery ([1ec0942](https://github.com/scaryshinyglasses/monospace.email/commit/1ec0942))
 - Add email and draft scheduling (TUI, CLI, MCP) ([4e7783d](https://github.com/scaryshinyglasses/monospace.email/commit/4e7783d))
@@ -86,7 +87,6 @@ A local SQLite cache with full-text search, and new mail pushed over IMAP IDLE.
 - Use a fresh Message-ID when replacing Gmail drafts ([2a5e12c](https://github.com/scaryshinyglasses/monospace.email/commit/2a5e12c))
 - Make MCP batch read-only ([8637f82](https://github.com/scaryshinyglasses/monospace.email/commit/8637f82))
 - MCP: fewer round trips — filters, multi-id tools, where targets, batch ([6516622](https://github.com/scaryshinyglasses/monospace.email/commit/6516622))
-- Fix lint errors ([0f88350](https://github.com/scaryshinyglasses/monospace.email/commit/0f88350))
 
 [Full changelog](CHANGELOG.md) · [Releases](https://github.com/scaryshinyglasses/monospace.email/releases)
 <!-- release-notes:end -->
